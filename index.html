@@ -3,14 +3,156 @@
 <head>
     <meta charset="UTF-8">
     <title>Audio Visualizer</title>
+    <link rel="stylesheet" href="styles.css">
 </head>
 <body>
     <input type="file" id="file" accept="audio/*">
     <audio id="audio" controls></audio>
-    <canvas id="canvas" width="800" height="300"></canvas>
+    <canvas id="canvas" width="700" height="700"></canvas>
 
     <script>
-        // javascript goes here later!
+const file   = document.getElementById("file");
+const audio  = document.getElementById("audio");
+const canvas = document.getElementById("canvas");
+const ctx    = canvas.getContext("2d");
+
+file.onchange = () => {
+    if (!file.files.length) return;
+    audio.src = URL.createObjectURL(file.files[0]);
+};
+
+let audioCtx;
+let analyzer;
+let data;
+
+const NUM_BARS = 64;
+const MIN_FREQ = 20;
+const MAX_FREQ = 16000;
+
+audio.onplay = () => {
+    if (!audioCtx) {
+        audioCtx = new AudioContext();
+
+        const source = audioCtx.createMediaElementSource(audio);
+        analyzer = audioCtx.createAnalyser();
+
+        source.connect(analyzer);
+        analyzer.connect(audioCtx.destination);
+
+        analyzer.fftSize = 2048;
+        analyzer.smoothingTimeConstant = 0.8;
+        analyzer.minDecibels = -90;
+        analyzer.maxDecibels = -10;
+
+        data = new Uint8Array(analyzer.frequencyBinCount);
+
+        frame();                 // ← start the single loop
+    }
+
+    audioCtx.resume();
+};
+
+function barValue(i) {
+    const nyquist  = audioCtx.sampleRate / 2;
+    const binWidth = nyquist / data.length;
+    const maxFreq  = Math.min(MAX_FREQ, nyquist);
+    const logMin   = Math.log10(MIN_FREQ);
+    const logMax   = Math.log10(maxFreq);
+
+    const f0 = Math.pow(10, logMin + (logMax - logMin) * (i / NUM_BARS));
+    const f1 = Math.pow(10, logMin + (logMax - logMin) * ((i + 1) / NUM_BARS));
+
+    const b0 = f0 / binWidth;
+    const b1 = f1 / binWidth;
+
+    if (b1 - b0 < 1) {
+        const pos  = (b0 + b1) / 2;
+        const lo   = Math.floor(pos);
+        const frac = pos - lo;
+        const a = data[lo] ?? 0;
+        const b = data[lo + 1] ?? a;
+        return a + (b - a) * frac;
+    }
+
+    let sum = 0, count = 0;
+    for (let b = Math.floor(b0); b < Math.ceil(b1) && b < data.length; b++) {
+        sum += data[b];
+        count++;
+    }
+    return count ? sum / count : 0;
+}
+
+function drawRing(values, direction, outline = false) {
+    const cx   = canvas.width  / 2;
+    const cy   = canvas.height / 2;
+    const half = Math.min(cx, cy);
+
+    const innerR = half * 0.45;
+    const outerR = half * 0.80;
+    const holeR  = half * 0.72;
+
+    const baseR  = direction > 0 ? innerR : outerR;
+    const maxLen = direction > 0 ? (outerR - innerR) : (outerR - holeR);
+    const thick  = Math.max(1, (2 * Math.PI * baseR / NUM_BARS) * 0.7);
+
+    const lw = 2;   // outline line width
+
+    for (let i = 0; i < NUM_BARS; i++) {
+        const v      = values[i];
+        const height = (v / 255) * maxLen;
+        const angle  = (i / NUM_BARS) * Math.PI * 2;
+        const color  = `hsl(${(i / NUM_BARS) * 360 + 200}, 80%, 60%)`;
+
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(angle);
+
+        ctx.shadowColor   = color;
+        ctx.shadowBlur    = (v / 255) * 18;
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = 0;
+
+        if (outline) {
+            if (height >= lw) {
+                ctx.strokeStyle = color;
+                ctx.lineWidth   = lw;
+
+                const x = -thick / 2 + lw / 2;        // inset horizontally
+                const w = thick - lw;
+                const h = height - lw;                // inset vertically
+
+                if (direction > 0) {
+                    ctx.strokeRect(x, -baseR - height + lw / 2, w, h);
+                } else {
+                    ctx.strokeRect(x, -baseR + lw / 2, w, h);
+                }
+            }
+        } else {
+            ctx.fillStyle = color;
+            if (direction > 0) {
+                ctx.fillRect(-thick / 2, -baseR - height, thick, height);
+            } else {
+                ctx.fillRect(-thick / 2, -baseR, thick, height);
+            }
+        }
+
+        ctx.restore();
+    }
+}
+
+function frame() {
+    analyzer.getByteFrequencyData(data);
+
+    const values = new Array(NUM_BARS);
+    for (let i = 0; i < NUM_BARS; i++) values[i] = barValue(i);
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    drawRing(values, +1, false);   // outward ring, filled
+    drawRing(values, -1, true);   // inward ring, hollow
+
+    requestAnimationFrame(frame);
+}
     </script>
 </body>
 </html>
